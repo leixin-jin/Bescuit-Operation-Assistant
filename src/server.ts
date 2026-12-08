@@ -1,5 +1,6 @@
 import handler from '@tanstack/react-start/server-entry'
 
+import { requireCloudflareAccess } from '@/lib/server/access'
 import { type AppBindings } from '@/lib/server/bindings'
 import { processInvoiceIntakeQueueMessage } from '@/lib/server/extraction'
 import { getInvoiceDocumentPreviewResponse } from '@/lib/server/queries/document-preview'
@@ -10,8 +11,8 @@ import {
 } from '@/lib/server/queue'
 
 export default {
-  fetch(request: Request, env: AppBindings, ctx: ExecutionContext) {
-    const authResponse = requireAppBasicAuth(request, env as Partial<Env>)
+  async fetch(request: Request, env: AppBindings, ctx: ExecutionContext) {
+    const authResponse = await requireCloudflareAccess(request, env)
 
     if (authResponse) {
       return authResponse
@@ -71,34 +72,4 @@ export default {
       }
     }
   },
-}
-
-function requireAppBasicAuth(request: Request, env: Partial<Env>) {
-  const user = env.APP_BASIC_AUTH_USER
-  const password = env.APP_BASIC_AUTH_PASSWORD
-  const shouldRequireAuth = env.MODE === 'production' || Boolean(user || password)
-
-  if (!shouldRequireAuth) {
-    return null
-  }
-
-  if (!user || !password) {
-    return new Response('Application auth is not configured', { status: 500 })
-  }
-
-  const [scheme, credentials] = request.headers.get('Authorization')?.split(' ') ?? []
-
-  if (
-    scheme?.toLowerCase() === 'basic' &&
-    credentials === btoa(`${user}:${password}`)
-  ) {
-    return null
-  }
-
-  return new Response('Authentication required', {
-    status: 401,
-    headers: {
-      'WWW-Authenticate': 'Basic realm="Bescuit Operation Assistant"',
-    },
-  })
 }

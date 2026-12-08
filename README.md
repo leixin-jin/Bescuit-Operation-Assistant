@@ -59,14 +59,9 @@ wrangler secret put GEMINI_API_KEY
 
 ### Production Access Gate
 
-Production requires Basic Auth at the Worker entry point. Set both secrets before exposing the app:
+线上登录由 Cloudflare Access 负责，允许登录的邮箱在 Zero Trust 后台的 Access 应用策略里设置。Worker 入口会校验 Access 签发的 token（`ACCESS_TEAM_DOMAIN`、`ACCESS_AUD`），没有有效 token 的请求返回 403；`MODE=production` 且缺少这两项配置时返回 500。Preview URL 已关闭，因为 Access 应用只保护主域名。
 
-```bash
-wrangler secret put APP_BASIC_AUTH_USER
-wrangler secret put APP_BASIC_AUTH_PASSWORD
-```
-
-`wrangler.jsonc` sets `MODE=production` for deployed Workers. When `MODE=production`, missing auth secrets return HTTP 500 so the app cannot be accidentally published without an access gate.
+本地开发请在 `.dev.vars` 中设置 `MODE=development`。
 
 Queue 抽取流程直接把 R2 中的 PDF/图片 bytes 传给 provider，并校验 `invoice-extraction-v2` JSON schema；不会再调用 Workers AI `toMarkdown()` 作为生产抽取路径。
 
@@ -82,26 +77,11 @@ Uploading the same file bytes reuses the existing invoice intake job and does no
 - Queue: `bescuit-operation-assistant-intake`
 - Queue DLQ: `bescuit-operation-assistant-intake-dlq`
 
-首次部署前执行远程 D1 schema 初始化：
-
-```bash
-wrangler d1 execute bescuit-operation-assistant-db --remote --file migrations/0001_initial.sql
-wrangler d1 execute bescuit-operation-assistant-db --remote --file migrations/0002_real_data_constraints_and_ingredients.sql
-wrangler d1 execute bescuit-operation-assistant-db --remote --file migrations/0003_invoice_idempotency_and_auth.sql
-```
-
 ## 部署
 
-```bash
-pnpm deploy
-```
+更新 `main` 分支后由 Cloudflare Workers Builds 自动部署：构建 → 测试 → `wrangler d1 migrations apply DB --remote` → `wrangler deploy`。
 
-部署前确认：
-
-- `wrangler.jsonc` 的 D1 `database_id` 是真实 ID。
-- R2 已启用并创建 `bescuit-operation-assistant-raw-documents`。
-- D1 已按顺序执行 `migrations/0001_initial.sql`、`migrations/0002_real_data_constraints_and_ingredients.sql`、`migrations/0003_invoice_idempotency_and_auth.sql`。
-- Queue 与 DLQ 已创建并与 `wrangler.jsonc` 中的名称一致。
+数据库改动请在 `migrations/` 中新增编号递增的 SQL 文件；已执行过的文件不会重跑。迁移在新代码上线前执行，删列或改列名需要分两次发布。
 
 ## 原型目录
 

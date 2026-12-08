@@ -1,3 +1,5 @@
+// @vitest-environment node
+import { exportJWK, generateKeyPair, SignJWT } from 'jose'
 import { describe, expect, test, vi } from 'vitest'
 import { processInvoiceIntakeQueueMessage } from '@/lib/server/extraction'
 import { getInvoiceDocumentPreviewResponse } from '@/lib/server/queries/document-preview'
@@ -31,128 +33,85 @@ function createQueueMessage(input: { attempts: number; body: unknown }) {
   }
 }
 
+const teamDomain = 'https://team.example.test'
+const env = {
+  MODE: 'production',
+  ACCESS_TEAM_DOMAIN: teamDomain,
+  ACCESS_AUD: 'app-aud',
+}
+
+const signingKeys = await generateKeyPair('RS256')
+const otherKeys = await generateKeyPair('RS256')
+const jwks = { keys: [{ ...(await exportJWK(signingKeys.publicKey)), alg: 'RS256' }] }
+
+vi.stubGlobal('fetch', vi.fn(async () => Response.json(jwks)))
+
+function signToken(
+  overrides: { aud?: string; iss?: string; exp?: string; key?: CryptoKey } = {},
+) {
+  return new SignJWT({})
+    .setProtectedHeader({ alg: 'RS256' })
+    .setIssuer(overrides.iss ?? teamDomain)
+    .setAudience(overrides.aud ?? 'app-aud')
+    .setExpirationTime(overrides.exp ?? '5m')
+    .sign(overrides.key ?? signingKeys.privateKey)
+}
+
+function requestWithToken(token?: string, path = '/') {
+  return new Request(`https://app.example.test${path}`, {
+    headers: token ? { 'Cf-Access-Jwt-Assertion': token } : {},
+  })
+}
+
 describe('worker entry auth', () => {
-  test('rejects production requests without an Authorization header', async () => {
-    const env = {
-      MODE: 'production',
-      APP_BASIC_AUTH_USER: 'admin',
-      APP_BASIC_AUTH_PASSWORD: 'secret',
-    }
-
-    const response = await server.fetch(
-      new Request('https://app.example.test/'),
-      env,
-      ctx,
-    )
-
-    expect(response.status).toBe(401)
-    expect(response.headers.get('WWW-Authenticate')).toContain('Basic')
-  })
-
-  test('allows production requests with valid Basic credentials', async () => {
-    const env = {
-      MODE: 'production',
-      APP_BASIC_AUTH_USER: 'admin',
-      APP_BASIC_AUTH_PASSWORD: 'secret',
-    }
-
-    const response = await server.fetch(
-      new Request('https://app.example.test/', {
-        headers: {
-          Authorization: `Basic ${btoa('admin:secret')}`,
-        },
-      }),
-      env,
-      ctx,
-    )
+  test('allows production requests with a valid Access token', async () => {
+    const response = await server.fetch(requestWithToken(await signToken()), env, ctx)
 
     expect(response.status).toBe(200)
     expect(await response.text()).toBe('app ok')
   })
 
-  test('keeps development requests open without auth secrets', async () => {
-    const response = await server.fetch(new Request('https://app.example.test/'), {}, ctx)
+  test('rejects production requests without an Access token', async () => {
+    const response = await server.fetch(requestWithToken(), env, ctx)
 
-    expect(response.status).toBe(200)
-    expect(await response.text()).toBe('app ok')
+    expect(response.status).toBe(403)
   })
 
-  test('fails closed when production auth credentials are not configured', async () => {
-    const response = await server.fetch(
-      new Request('https://app.example.test/'),
-      { MODE: 'production' },
-      ctx,
-    )
+  test.each([
+    ['another application', () => signToken({ aud: 'other-aud' })],
+    ['another team', () => signToken({ iss: 'https://other.example.test' })],
+    ['an expired session', () => signToken({ exp: '-1m' })],
+    ['an unknown key', () => signToken({ key: otherKeys.privateKey })],
+  ])('rejects a token from %s', async (_name, createToken) => {
+    const response = await server.fetch(requestWithToken(await createToken()), env, ctx)
+
+    expect(response.status).toBe(403)
+  })
+
+  test('keeps development requests open', async () => {
+    const response = await server.fetch(requestWithToken(), {}, ctx)
+
+    expect(response.status).toBe(200)
+  })
+
+  test('fails closed when production auth is not configured', async () => {
+    const response = await server.fetch(requestWithToken(), { MODE: 'production' }, ctx)
 
     expect(response.status).toBe(500)
     expect(await response.text()).toBe('Application auth is not configured')
-  })
-
-  test('rejects wrong Basic credentials', async () => {
-    const response = await server.fetch(
-      new Request('https://app.example.test/', {
-        headers: {
-          Authorization: `Basic ${btoa('admin:wrong')}`,
-        },
-      }),
-      {
-        MODE: 'production',
-        APP_BASIC_AUTH_USER: 'admin',
-        APP_BASIC_AUTH_PASSWORD: 'secret',
-      },
-      ctx,
-    )
-
-    expect(response.status).toBe(401)
-  })
-
-  test('requires auth outside production when auth secrets are present', async () => {
-    const response = await server.fetch(
-      new Request('https://app.example.test/'),
-      {
-        MODE: 'development',
-        APP_BASIC_AUTH_USER: 'admin',
-        APP_BASIC_AUTH_PASSWORD: 'secret',
-      },
-      ctx,
-    )
-
-    expect(response.status).toBe(401)
   })
 
   test('blocks invoice document previews before preview handling', async () => {
     vi.mocked(getInvoiceDocumentPreviewResponse).mockClear()
 
     const response = await server.fetch(
-      new Request('https://app.example.test/api/invoice-document-preview/job-1'),
-      {
-        MODE: 'production',
-        APP_BASIC_AUTH_USER: 'admin',
-        APP_BASIC_AUTH_PASSWORD: 'secret',
-      },
+      requestWithToken(undefined, '/api/invoice-document-preview/job-1'),
+      env,
       ctx,
     )
 
-    expect(response.status).toBe(401)
+    expect(response.status).toBe(403)
     expect(getInvoiceDocumentPreviewResponse).not.toHaveBeenCalled()
-  })
-
-  test('accepts case-insensitive Basic scheme', async () => {
-    const response = await server.fetch(
-      new Request('https://app.example.test/', {
-        headers: {
-          Authorization: `basic ${btoa('admin:secret')}`,
-        },
-      }),
-      {
-        MODE: 'production',
-        APP_BASIC_AUTH_USER: 'admin',
-        APP_BASIC_AUTH_PASSWORD: 'secret',
-      },
-      ctx,
-    )
-
-    expect(response.status).toBe(200)
   })
 })
 
