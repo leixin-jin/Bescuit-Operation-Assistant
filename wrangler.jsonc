@@ -4,8 +4,12 @@
   "compatibility_date": "2026-04-23",
   "compatibility_flags": ["nodejs_compat"],
   "main": "./src/server.ts",
+  // Cloudflare Access only protects the main workers.dev hostname.
+  "preview_urls": false,
   "vars": {
     "MODE": "production",
+    "ACCESS_TEAM_DOMAIN": "https://royal-limit-f0a8.cloudflareaccess.com",
+    "ACCESS_AUD": "df237978fac783e0b6cdeb819885e197d9c50d18d888f48290b41f2ce8aede50",
     "INVOICE_EXTRACTION_PROVIDER": "gemini",
     "INVOICE_EXTRACTION_MODEL": "gemini-3.5-flash",
     "INVOICE_EXTRACTION_TIMEOUT_MS": "180000",
